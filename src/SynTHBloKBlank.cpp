@@ -8,7 +8,8 @@
 namespace {
 
 static const char* const kBlankStyle[] = {"BADGE", "BACKLIT", "CIRCUIT"};
-static const int kMinHp = 1, kMaxHp = 32, kDefHp = 4;   // 1 and 2 HP: the skinny blanks that fill a single gap
+static const int kMinHp = 1, kMaxHp = 32, kDefHp = 4;
+static const int kMaxLockedHp = 40;   // (Dec 6 2026) a BACKDROP's fill: its 5 HP + a DREAM LAB's 33 HP   // 1 and 2 HP: the skinny blanks that fill a single gap
 
 struct SynTHBloKBlank : Module {
     int style = 0, hp = kDefHp;
@@ -25,7 +26,7 @@ struct SynTHBloKBlank : Module {
     }
     void dataFromJson(json_t* r) override {
         if (json_t* v = json_object_get(r, "style")) style = clamp((int) json_integer_value(v), 0, 2);
-        if (json_t* v = json_object_get(r, "hp")) hp = clamp((int) json_integer_value(v), kMinHp, kMaxHp);
+        if (json_t* v = json_object_get(r, "hp")) hp = clamp((int) json_integer_value(v), kMinHp, kMaxLockedHp);   // a free BLANK shows at most kMaxHp (step)
         if (json_t* v = json_object_get(r, "showName")) showName = json_boolean_value(v);
         if (json_t* v = json_object_get(r, "lockedTo")) lockedTo = json_integer_value(v);
     }
@@ -76,25 +77,26 @@ struct BlankWidget : ModuleWidget {
     widget::Widget* screws[4] = {};
     BlankWidget(SynTHBloKBlank* module) {
         setModule(module);
+        addLightSwap(this, "");   // LIGHT PANEL (Dec 5 2026)
         box.size = Vec(RACK_GRID_WIDTH * (module ? module->hp : kDefHp), RACK_GRID_HEIGHT);
         handle = new BlankResize;
         handle->module = module;
         handle->box.size = Vec(RACK_GRID_WIDTH * 0.75f, RACK_GRID_HEIGHT);
         addChild(handle);
-        // four screws, 3.5 mm in from each corner, as on every SynTHBloK module (the right pair follows the width)
+        // four screws on VCV's spots (polish Nov 29 2026; the right pair follows the width, see place())
         for (int k = 0; k < 4; k++) {
-            screws[k] = createWidgetCentered<SocketScrew>(mm2px(Vec(3.5f, k < 2 ? 3.5f : 125.f)));
+            screws[k] = createWidget<SocketScrew>(Vec(RACK_GRID_WIDTH, k < 2 ? 0.f : RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
             addChild(screws[k]);
         }
         place();
     }
     void place() {
         float w = box.size.x;
-        bool skinny = w < RACK_GRID_WIDTH * 2.5f;   // 1-2 HP: one screw top and bottom, centred (as on real skinny blanks)
+        bool skinny = w < RACK_GRID_WIDTH * 4.5f;   // 1-4 HP: one screw top and bottom, centred (VCV's spots would touch at 4 HP)
         handle->box.size.x = skinny ? RACK_GRID_WIDTH * 0.4f : RACK_GRID_WIDTH * 0.75f;
         handle->box.pos = Vec(w - handle->box.size.x, 0);
         for (int k = 0; k < 4; k++) {
-            float cx = skinny ? w * 0.5f : (k & 1) ? w - mm2px(3.5f) : mm2px(3.5f);
+            float cx = skinny ? w * 0.5f : (k & 1) ? w - 1.5f * RACK_GRID_WIDTH : 1.5f * RACK_GRID_WIDTH;   // VCV's spots (centres 1.5 HP in)
             screws[k]->box.pos.x = cx - screws[k]->box.size.x * 0.5f;
             screws[k]->visible = !(skinny && (k & 1));
         }
@@ -103,7 +105,7 @@ struct BlankWidget : ModuleWidget {
         SynTHBloKBlank* m = dynamic_cast<SynTHBloKBlank*>(module);
         if (m && m->lockedTo >= 0 && !APP->engine->getModule(m->lockedTo)) m->lockedTo = -1;   // its BACKDROP is gone: free
         if (m) {
-            float w = RACK_GRID_WIDTH * clamp(m->hp, kMinHp, kMaxHp);
+            float w = RACK_GRID_WIDTH * clamp(m->hp, kMinHp, m->lockedTo >= 0 ? kMaxLockedHp : kMaxHp);
             if (box.size.x != w) { box.size.x = w; place(); }
         }
         ModuleWidget::step();
@@ -113,6 +115,7 @@ struct BlankWidget : ModuleWidget {
 
     // the face (everything but the backlit light)
     void draw(const DrawArgs& args) override {
+        NztLightScope nztScope(this);   // LIGHT PANEL: this face's grey / white parts follow the light face
         NVGcontext* vg = args.vg;
         float w = box.size.x, h = box.size.y, cx = w * 0.5f;
         int st = styleNow();
@@ -123,15 +126,16 @@ struct BlankWidget : ModuleWidget {
         nvgBeginPath(vg); nvgRect(vg, 0, 0, w, mm2px(7.f)); nvgFillColor(vg, nvgRGB(8, 8, 8)); nvgFill(vg);
         nvgBeginPath(vg); nvgRect(vg, 0, mm2px(7.f) - 0.45f, w, 0.9f); nvgFillColor(vg, nvgRGBA(255, 122, 0, 190)); nvgFill(vg);
         float ci = w < mm2px(12.f) ? mm2px(0.6f) : mm2px(2.5f);   // the card's inset (thin on the skinny blanks)
-        nvgBeginPath(vg); nvgRoundedRect(vg, ci, mm2px(9.f), w - 2.f * ci, mm2px(116.5f), mm2px(w < mm2px(12.f) ? 0.6f : 1.2f));
+        nvgBeginPath(vg); nvgRoundedRect(vg, ci, mm2px(9.f), w - 2.f * ci, mm2px(113.9f), mm2px(w < mm2px(12.f) ? 0.6f : 1.2f));   // polish: ends 122.9
         nvgFillColor(vg, nvgRGB(0x16, 0x16, 0x16)); nvgFill(vg);
         nvgStrokeColor(vg, nvgRGB(0x2c, 0x2c, 0x2c)); nvgStrokeWidth(vg, mm2px(0.25f)); nvgStroke(vg);
         if (std::shared_ptr<window::Font> font = APP->window->uiFont) {
             nvgFontFaceId(vg, font->handle); nvgFontSize(vg, mm2px(1.944f) * 1.4f); nvgTextLetterSpacing(vg, 0.f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_BASELINE);
-            // the footer fits between the bottom screws: the full name from 7 HP, NZT from 4 HP, none at 3 HP
-            const char* foot = w >= mm2px(35.f) ? "NoiZee ToyZ" : w >= mm2px(20.f) ? "NZT" : NULL;
-            nvgFillColor(vg, nvgRGB(0x80, 0x80, 0x80)); if (foot) nvgText(vg, cx, mm2px(127.9f), foot, NULL);
+            // (polish Nov 29 2026) the footer between VCV's bottom screws: the NoiZee ToYz lettering from 9 HP,
+            // NZT at 6-8 HP, none narrower (the screws leave no room)
+            if (w >= RACK_GRID_WIDTH * 9.f) drawNztFooter(vg, w);
+            else if (w >= RACK_GRID_WIDTH * 6.f) { nvgFillColor(vg, nvgRGB(0x80, 0x80, 0x80)); nvgText(vg, cx, mm2px(127.9f), "NZT", NULL); }
         }
         float top = mm2px(12.f), bot = mm2px(121.f), span = bot - top;
         float txt = std::min(w * 0.55f, 15.f);   // the name's size follows the width, within reason
@@ -195,6 +199,7 @@ struct BlankWidget : ModuleWidget {
         ModuleWidget::drawLayer(args, layer);
     }
     void appendContextMenu(Menu* menu) override {
+        addLightMenu(menu, module);   // LIGHT PANEL (Dec 5 2026)
         SynTHBloKBlank* m = dynamic_cast<SynTHBloKBlank*>(module);
         if (!m) return;
         menu->addChild(new MenuSeparator);
@@ -221,4 +226,4 @@ struct BlankWidget : ModuleWidget {
 
 }  // namespace
 
-Model* modelSynTHBloKBlank = createModel<SynTHBloKBlank, BlankWidget>("Blank");
+Model* modelSynTHBloKBlank = createModel<WithLight<SynTHBloKBlank>, BlankWidget>("Blank");
