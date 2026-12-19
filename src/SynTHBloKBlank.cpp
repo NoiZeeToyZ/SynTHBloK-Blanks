@@ -8,7 +8,7 @@
 namespace {
 
 static const char* const kBlankStyle[] = {"BADGE", "BACKLIT", "CIRCUIT"};
-static const int kMinHp = 1, kMaxHp = 32, kDefHp = 4;
+static const int kMinHp = 1, kMaxHp = 1024, kDefHp = 4;   // LIMITLESS (Dec 9 2026, Nick: "limitless drag expand and fill"; was 32)
 static const int kMaxLockedHp = 40;   // (Dec 6 2026) a BACKDROP's fill: its 5 HP + a DREAM LAB's 33 HP   // 1 and 2 HP: the skinny blanks that fill a single gap
 
 struct SynTHBloKBlank : Module {
@@ -26,13 +26,16 @@ struct SynTHBloKBlank : Module {
     }
     void dataFromJson(json_t* r) override {
         if (json_t* v = json_object_get(r, "style")) style = clamp((int) json_integer_value(v), 0, 2);
-        if (json_t* v = json_object_get(r, "hp")) hp = clamp((int) json_integer_value(v), kMinHp, kMaxLockedHp);   // a free BLANK shows at most kMaxHp (step)
+        if (json_t* v = json_object_get(r, "hp")) hp = clamp((int) json_integer_value(v), kMinHp, std::max(kMaxHp, kMaxLockedHp));   // a free BLANK shows at most kMaxHp (step)
         if (json_t* v = json_object_get(r, "showName")) showName = json_boolean_value(v);
         if (json_t* v = json_object_get(r, "lockedTo")) lockedTo = json_integer_value(v);
     }
 };
 
-const NVGcolor kOrange = nvgRGB(255, 122, 0), kTeal = nvgRGB(0, 255, 170);
+// POLISH LOOK (Dec 16 2026, Nick's approved mock-up mocks/Blank_polish_v1, rules mocks/POLISH_STANDARD.md): the logo's
+// teal is a neutral light grey now (kTeal keeps its name), the orange Z and the grab dot stay orange, BACKLIT lights in
+// the one accent #ff7a00, and the card has no frame. No header title: a blank has never had one.
+const NVGcolor kOrange = nvgRGB(255, 122, 0), kTeal = nvgRGB(0xbb, 0xbb, 0xbb);
 
 // the name, reading bottom to top, ending at yEnd (style 0 plain, 2 with a soft glow behind)
 static void blankText(NVGcontext* vg, const char* t, float cx, float yEnd, float size, float spacing, NVGcolor c, int style) {
@@ -69,7 +72,13 @@ struct BlankResize : OpaqueWidget {
         if (!APP->scene->rack->requestModulePos(mw, nb.pos)) mw->box = old;
         module->hp = (int) std::round(mw->box.size.x / RACK_GRID_WIDTH);
     }
-    void draw(const DrawArgs& args) override {}
+    // BLANK GRAB DOT (Dec 9 2026, Nick, mock approved): a small orange dot on the right edge shows where to drag
+    void draw(const DrawArgs& args) override {
+        if (module && module->lockedTo >= 0) return;   // locked to a BACKDROP: no resizing
+        float r = std::min(2.2f, box.size.x * 0.4f);
+        nvgBeginPath(args.vg); nvgCircle(args.vg, box.size.x * 0.5f, box.size.y * 0.5f, r + 0.8f); nvgFillColor(args.vg, nvgRGBA(0, 0, 0, 150)); nvgFill(args.vg);
+        nvgBeginPath(args.vg); nvgCircle(args.vg, box.size.x * 0.5f, box.size.y * 0.5f, r); nvgFillColor(args.vg, kOrange); nvgFill(args.vg);
+    }
 };
 
 struct BlankWidget : ModuleWidget {
@@ -90,8 +99,10 @@ struct BlankWidget : ModuleWidget {
         }
         place();
     }
+    float placedW = -1.f;   // BLANK DOT FOLLOWS (Dec 9 2026): the width the handle and screws were last placed for
     void place() {
         float w = box.size.x;
+        placedW = w;
         bool skinny = w < RACK_GRID_WIDTH * 4.5f;   // 1-4 HP: one screw top and bottom, centred (VCV's spots would touch at 4 HP)
         handle->box.size.x = skinny ? RACK_GRID_WIDTH * 0.4f : RACK_GRID_WIDTH * 0.75f;
         handle->box.pos = Vec(w - handle->box.size.x, 0);
@@ -106,9 +117,29 @@ struct BlankWidget : ModuleWidget {
         if (m && m->lockedTo >= 0 && !APP->engine->getModule(m->lockedTo)) m->lockedTo = -1;   // its BACKDROP is gone: free
         if (m) {
             float w = RACK_GRID_WIDTH * clamp(m->hp, kMinHp, m->lockedTo >= 0 ? kMaxLockedHp : kMaxHp);
-            if (box.size.x != w) { box.size.x = w; place(); }
+            if (box.size.x != w) box.size.x = w;
+            if (box.size.x != placedW) place();   // (a drag sets the width itself: the dot follows it)
         }
         ModuleWidget::step();
+    }
+    // DOUBLE-CLICK FILL (Dec 9 2026, Nick): the BLANK grows (or shrinks) to fill the space up to the next module on its right
+    void onDoubleClick(const DoubleClickEvent& e) override {
+        SynTHBloKBlank* m = dynamic_cast<SynTHBloKBlank*>(module);
+        if (!m || m->lockedTo >= 0 || !APP->scene || !APP->scene->rack) { ModuleWidget::onDoubleClick(e); return; }
+        float edge = -1.f;
+        for (app::ModuleWidget* mw : APP->scene->rack->getModules()) {
+            if (mw == this || std::fabs(mw->box.pos.y - box.pos.y) > 1.f || mw->box.pos.x < box.pos.x + 1.f) continue;
+            edge = edge < 0.f ? mw->box.pos.x : std::min(edge, mw->box.pos.x);
+        }
+        e.consume(this);
+        if (edge < 0.f) return;   // nothing to its right: nothing to fill up to
+        int w = clamp((int) std::floor((edge - box.pos.x) / RACK_GRID_WIDTH + 0.01f), kMinHp, kMaxHp);
+        if (w == m->hp) return;
+        math::Rect old = box, nb = old;
+        nb.size.x = w * RACK_GRID_WIDTH;
+        box = nb;
+        if (APP->scene->rack->requestModulePos(this, nb.pos)) m->hp = w;
+        box = old;   // step() applies the new width
     }
     int styleNow() { SynTHBloKBlank* m = dynamic_cast<SynTHBloKBlank*>(module); return m ? clamp(m->style, 0, 2) : 0; }
     bool nameNow() { SynTHBloKBlank* m = dynamic_cast<SynTHBloKBlank*>(module); return m ? m->showName : true; }
@@ -121,14 +152,12 @@ struct BlankWidget : ModuleWidget {
         int st = styleNow();
         // the same face as every SynTHBloK module (res/*.svg): #111 with a soft top light, the black header strip with
         // its orange rule, the dark card, and the grey NoiZee ToyZ footer
-        nvgBeginPath(vg); nvgRect(vg, 0, 0, w, h); nvgFillColor(vg, nvgRGB(0x11, 0x11, 0x11)); nvgFill(vg);
+        nvgBeginPath(vg); nvgRect(vg, 0, 0, w, h); nvgFillColorRaw(vg, nztFace(nvgRGB(0x11, 0x11, 0x11), nvgRGB(0x2b, 0x2b, 0x2b))); nvgFill(vg);   // DARK FACE #2b2b2b (Dec 12 2026)
         nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, h, nvgRGBA(255, 255, 255, 9), nvgRGBA(0, 0, 0, 41))); nvgFill(vg);
-        nvgBeginPath(vg); nvgRect(vg, 0, 0, w, mm2px(7.f)); nvgFillColor(vg, nvgRGB(8, 8, 8)); nvgFill(vg);
         nvgBeginPath(vg); nvgRect(vg, 0, mm2px(7.f) - 0.45f, w, 0.9f); nvgFillColor(vg, nvgRGBA(255, 122, 0, 190)); nvgFill(vg);
         float ci = w < mm2px(12.f) ? mm2px(0.6f) : mm2px(2.5f);   // the card's inset (thin on the skinny blanks)
         nvgBeginPath(vg); nvgRoundedRect(vg, ci, mm2px(9.f), w - 2.f * ci, mm2px(113.9f), mm2px(w < mm2px(12.f) ? 0.6f : 1.2f));   // polish: ends 122.9
-        nvgFillColor(vg, nvgRGB(0x16, 0x16, 0x16)); nvgFill(vg);
-        nvgStrokeColor(vg, nvgRGB(0x2c, 0x2c, 0x2c)); nvgStrokeWidth(vg, mm2px(0.25f)); nvgStroke(vg);
+        nvgFillColor(vg, nvgRGB(0x16, 0x16, 0x16)); nvgFill(vg);   // (POLISH LOOK: no frame)
         if (std::shared_ptr<window::Font> font = APP->window->uiFont) {
             nvgFontFaceId(vg, font->handle); nvgFontSize(vg, mm2px(1.944f) * 1.4f); nvgTextLetterSpacing(vg, 0.f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_BASELINE);
@@ -187,11 +216,11 @@ struct BlankWidget : ModuleWidget {
             NVGcontext* vg = args.vg;
             float w = box.size.x, cx = w * 0.5f, top = mm2px(12.f), bot = mm2px(121.f), span = bot - top;
             float txt = std::min(w * 0.55f, 15.f);
-            NVGcolor lit = nvgRGB(255, 146, 36);
+            NVGcolor lit = nvgRGB(0xff, 0x7a, 0x00);   // POLISH LOOK: the one accent (was 255, 146, 36)
             float sw = w * 0.5f, end = top + span * 0.45f;
             for (float yy = top + 6.f; yy + 5.f < end; yy += 12.f) {
                 nvgBeginPath(vg); nvgRoundedRect(vg, cx - sw * 0.5f - 5.f, yy - 5.f, sw + 10.f, 15.f, 7.f);
-                nvgFillPaint(vg, nvgBoxGradient(vg, cx - sw * 0.5f, yy, sw, 5.f, 2.5f, 9.f, nvgRGBA(255, 110, 20, 90), nvgRGBA(0, 0, 0, 0))); nvgFill(vg);
+                nvgFillPaint(vg, nvgBoxGradient(vg, cx - sw * 0.5f, yy, sw, 5.f, 2.5f, 9.f, nvgRGBA(0xff, 0x7a, 0x00, 90), nvgRGBA(0, 0, 0, 0))); nvgFill(vg);
                 nvgBeginPath(vg); nvgRoundedRect(vg, cx - sw * 0.5f, yy, sw, 5.f, 2.5f); nvgFillColor(vg, lit); nvgFill(vg);
             }
             if (nameNow()) blankText(vg, "NoiZee ToyZ", cx, bot - 8.f, std::min(txt * 1.2f, 18.f), 1.5f, lit, 2);
@@ -220,7 +249,7 @@ struct BlankWidget : ModuleWidget {
                     mw->box = old;   // step() applies the new width
                 }));
         }));
-        menu->addChild(createMenuLabel("Tip: drag the right edge to resize"));
+        menu->addChild(createMenuLabel("Tip: drag the orange dot to resize, double-click to fill the gap"));
     }
 };
 
